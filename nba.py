@@ -20,7 +20,7 @@ FIELD = {"points": "pts", "totalRebounds": "reb", "assists": "ast", "steals": "s
          "threePointFieldGoalsMade": "fg3"}
 TIERS = 8
 NUDGE_PER = 25
-NUDGE_CAP = 8
+NUDGE_CAP = 10
 
 
 def _group(ab):

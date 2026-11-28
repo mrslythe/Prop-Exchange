@@ -25,7 +25,7 @@ FIELD = {
 }
 TIERS = 8          # the 8 toughest are "Tough", the 8 easiest "Easy"
 NUDGE_PER = 25     # points of Projected % per 100% above or below the league average
-NUDGE_CAP = 8      # the matchup can move a projection at most this many points
+NUDGE_CAP = 10     # the matchup can move a projection at most this many points
 
 
 def _box(event_id):

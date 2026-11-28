@@ -528,6 +528,9 @@ def build(league):
         if label in calib.DROP_HALF and line == 0.5:
             skipped += 1  # 0.5 steals/blocks: almost always an under at a steep price, taken off the board
             continue
+        if league == "nba" and line <= calib.NBA_MIN_LINE:
+            skipped += 1  # NBA lines of 2.5 or lower: rarely offered on PrizePicks, taken off the board
+            continue
         hits = sum(1 for x in last if x["v"] > line)
         avg = round(sum(x["v"] for x in last) / 5, 1)
         season = [x for x in played if x["cur"]]
@@ -570,7 +573,7 @@ def build(league):
                 vh = sum(1 for x in here if x["v"] > line)
                 venue_split = {"home": at_home, "n": len(here), "hits": vh}
                 if len(here) >= 3 and s_pct is not None:
-                    n_ = max(-4, min(4, round((100 * vh / len(here) - s_pct) * 0.15)))
+                    n_ = max(-6, min(6, round((100 * vh / len(here) - s_pct) * 0.15)))
                     if n_:
                         nudges["venue"] = n_
         log = logs.get(p["player"], [])
@@ -581,12 +584,12 @@ def build(league):
             if len(mins) >= 5:
                 l5m, sm = sum(mins[:5]) / 5, sum(mins) / len(mins)
                 if sm and abs(l5m - sm) >= 3:
-                    nudges["minutes"] = max(-5, min(5, round((l5m / sm - 1) * 30)))
+                    nudges["minutes"] = max(-7, min(7, round((l5m / sm - 1) * 30)))
             # back-to-back: played yesterday
             if log and g0.get("start"):
                 gday = dt.datetime.fromisoformat(g0["start"].replace("Z", "+00:00")).astimezone(ET).date()
                 if log[0]["date"] == (gday - dt.timedelta(days=1)).isoformat():
-                    nudges["b2b"] = -2
+                    nudges["b2b"] = -4
             # teammate out: his numbers this season in games his biggest OUT teammate missed
             pid = str(ids.get(p["player"]) or "")
             if nbx and in_game and pid and all(k in nba_mod.FIELD for k in keys):
@@ -612,10 +615,10 @@ def build(league):
                               "nW": len(w), "hitsW": sum(1 for x in w if x > line),
                               "avgW": round(sum(w) / len(w), 1) if w else None}
                         if len(wo) >= 3 and s_pct is not None:
-                            n_ = max(-8, min(8, round((100 * tm["hits"] / tm["n"] - s_pct) * 0.25)))
+                            n_ = max(-10, min(10, round((100 * tm["hits"] / tm["n"] - s_pct) * 0.25)))
                             if n_:
                                 nudges["teammate"] = n_
-        total = max(-12, min(12, sum(nudges.values())))
+        total = max(-14, min(14, sum(nudges.values())))
         proj = max(1, min(99, proj_base + total))
         gb = board.setdefault(gid, {"players": {}})
         if p["player"] not in gb["players"]:
@@ -640,15 +643,14 @@ def build(league):
             vv.append(stat_value(vg["stats"], keys, label))
         got = [x for x in vv if x is not None]
         vs_hits = sum(1 for x in got if x > line)
-        # "form" is the last-5 + season blend plus the nudges. "proj" is the chance of the over from
-        # the weekly-refit model (calib.py); the call compares it to each side's price.
+        # "form" is the last-5 + season blend (with the NFL matchup nudge). "proj" mixes in a little
+        # of the Vegas price (calib.py).
         vg = implied(p["over"]["odds"]) if p["over"] else None
         vgu = implied(p["under"]["odds"]) if p["under"] else None
         form = proj
         low = label in calib.LOW_CONF
-        proj = calib.td_chance(vg) if low else calib.project(form, vg, vgu, league.upper())
-        dec = calib.decide(proj, (p["over"] or {}).get("odds"), (p["under"] or {}).get("odds") if not low else None, low)
-        c = "out" if (pl["injury"] or {}).get("status") in OUT_STATUSES else dec["call"]
+        proj = calib.td_chance(vg) if low else calib.project(form, vg)
+        c = "out" if (pl["injury"] or {}).get("status") in OUT_STATUSES else calib.call(proj)
         pl["props"].append({
             "stat": label, "line": line, "over": p["over"], "under": p["under"],
             "last5": last, "hits": hits, "pct": l5_pct, "avg": avg,
@@ -658,8 +660,7 @@ def build(league):
             "nudges": nudges, "tm": tm, "venue": venue_split,
             # this stat in each of the player's last 20 games (lines up with the player's "gl")
             "v": [stat_value(x["stats"], keys, label) for x in logs.get(p["player"], [])[:20]],
-            "call": c, "side": dec["side"], "chance": dec["chance"], "edge": dec["edge"],
-            "strong": c != "out" and dec["strong"], "low": low,
+            "call": c, "strong": c != "out" and not low and calib.strong(proj), "low": low,
             "keys": keys,
             # career vs today's opponent: shown in the player's dropdown, not used in "proj"
             "vs": {"n": len(got), "hits": vs_hits, "avg": round(sum(got) / len(got), 1) if got else None,
@@ -693,7 +694,7 @@ def build(league):
         "league": league.upper(),
         "updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "source": f"Lines: scoresandodds.com/{league}/props and /{league}. Last 5 games, season and career stats: ESPN game logs.",
-        "rule": "Projected % = chance of the over from a model refit every Monday on the last 14 days of results (Vegas with the cut removed + Form). Green PLAY: the better side beats its price by 3+ points; yellow LEAN 0-3; red PASS.",
+        "rule": "Form % = 60% season hit rate + 40% last-5 hit rate against the consensus line. Projected % = 80% Form % + 20% Vegas %. Green OVER 58%+, yellow LEAN 46-57%, red UNDER 45% or less.",
         "propsSeen": len(props), "propsSkipped": skipped,
         "games": out_games,
     }
@@ -708,24 +709,7 @@ if __name__ == "__main__":
     board = {"run": now.strftime("r%Y%m%dT%H%M%S"), "createdAt": now.isoformat(timespec="seconds"),
              "leagues": {}, "games": []}
     errors = 0
-    import calib
     import lines
-    import gamelines
-    import ratings
-    # season results for the power ratings (game lines) and the weekly refit
-    season = {}
-    for lg in ("nfl", "nba"):
-        try:
-            season[lg] = ratings.season_games(lg)
-        except Exception as e:
-            print(f"{lg} season results unavailable:", e, file=sys.stderr)
-            season[lg] = None
-    if calib.due(data_dir, now.astimezone(ET)):
-        fit = calib.refit(data_dir, now.astimezone(ET).date(),
-                          games_fn=lambda d, t: gamelines.refit_weights(d, t, {k: v or [] for k, v in season.items()}))
-        print("Refit:", json.dumps(fit.get("props"), sort_keys=True), json.dumps(fit.get("games"), sort_keys=True),
-              json.dumps(fit.get("props_note"), sort_keys=True))
-    calib.load(data_dir)
     for lg in ("nfl", "nba"):
         try:
             data = build(lg)
@@ -739,13 +723,22 @@ if __name__ == "__main__":
         print(f"{lg}: {len(data['games'])} games, {n} props, skipped {data.get('propsSkipped')}",
               data.get("error") or "")
     lines.apply(board, data_dir, now)
+    import gamelines
     for lg in ("NFL", "NBA"):
         try:
-            if season.get(lg.lower()) is None:
-                raise RuntimeError("no season results")
-            gamelines.build(board["games"], lg, season[lg.lower()])
+            gamelines.build(board["games"], lg)
         except Exception as e:  # game lines are extra: never block the board
             print(f"{lg} game lines unavailable:", e, file=sys.stderr)
+        try:  # predicted score from our power ratings: info only, not used in any %
+            import ratings
+            R = ratings.Ratings(lg.lower(), ratings.season_games(lg.lower()))
+            for g in board["games"]:
+                if g.get("league") == lg and g.get("espnAway") and g.get("espnHome"):
+                    c = ratings.chances(R, str(g["espnHome"]), str(g["espnAway"]), None, None)
+                    if c:
+                        g.setdefault("lines", {})["pred"] = {"away": round(c["away"]), "home": round(c["home"]), "total": round(c["total"], 1)}
+        except Exception as e:  # extra: never block the board
+            print(f"{lg} predicted scores unavailable:", e, file=sys.stderr)
     import penalty
     board["parlays"] = penalty.build(board["games"])
     import bluechips
@@ -775,6 +768,6 @@ if __name__ == "__main__":
     rec = track.summarize(data_dir, now)
     t = rec["total"]
     print(f"Tracker: {saved} picks saved, {graded} graded, {rec['pending']} pending; "
-          f"green plays {t['gHit']}/{t['gN']}, leans {t.get('lHit', 0)}/{t.get('lN', 0)}")
+          f"green {t['gHit']}/{t['gN']}, red {t['rHit']}/{t['rN']}")
     if errors == 2:
         sys.exit(1)  # both leagues failed: make the workflow run show red
