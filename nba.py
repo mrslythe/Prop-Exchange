@@ -51,6 +51,8 @@ def _box(event_id, date):
                 st = dict(zip(keys, a.get("stats", [])))
                 m = num(st.get("minutes"))
                 fg3 = (st.get("threePointFieldGoalsMade-threePointFieldGoalsAttempted") or "").split("-")[0]
+                fga = (st.get("fieldGoalsMade-fieldGoalsAttempted") or "-").split("-")[-1]
+                fta = (st.get("freeThrowsMade-freeThrowsAttempted") or "-").split("-")[-1]
                 players.append({
                     "id": str(a["athlete"]["id"]), "team": tid,
                     "pos": _group((a["athlete"].get("position") or {}).get("abbreviation")),
@@ -58,6 +60,8 @@ def _box(event_id, date):
                     "pts": num(st.get("points")) or 0, "reb": num(st.get("rebounds")) or 0,
                     "ast": num(st.get("assists")) or 0, "stl": num(st.get("steals")) or 0,
                     "blk": num(st.get("blocks")) or 0, "fg3": num(fg3) or 0,
+                    # for usage % (Double Down tab)
+                    "fga": num(fga) or 0, "fta": num(fta) or 0, "tov": num(st.get("turnovers")) or 0,
                 })
     return {"event": str(event_id), "date": date, "home": home,
             "teams": {teams[0]: teams[1], teams[1]: teams[0]}, "players": players}
@@ -115,7 +119,17 @@ def load(data_dir, now):
     box_dir = os.path.join(data_dir, "nba_box")
     os.makedirs(box_dir, exist_ok=True)
     games = _finished_games(now, box_dir)
-    todo = [(e, d) for e, d in games if not os.path.exists(os.path.join(box_dir, f"{e}.json"))]
+    def stale(e):  # missing, or cached before shot attempts were saved (Dec 2026)
+        path = os.path.join(box_dir, f"{e}.json")
+        if not os.path.exists(path):
+            return True
+        try:
+            with open(path) as f:
+                pl = json.load(f).get("players") or []
+            return bool(pl) and "fga" not in pl[0]
+        except (OSError, ValueError):
+            return True
+    todo = [(e, d) for e, d in games if stale(e)]
 
     def fetch(ed):
         try:
@@ -177,6 +191,53 @@ class Nba:
         tier = "tough" if rank <= TIERS else "easy" if rank > len(per) - TIERS else "neutral"
         return {"pos": group, "rank": rank, "of": len(per), "allowed": round(per[defense], 1),
                 "avg": round(avg, 1), "games": self.games[defense], "nudge": nudge, "tier": tier}
+
+    def season_rows(self, pid, team=None):
+        """This season's box-score lines for a player (games he played), newest first, each with
+        the opponent ("opp") and the box's date."""
+        out = []
+        for b in self.boxes:
+            for p in b["players"]:
+                if p["id"] == str(pid) and not p["dnp"] and (team is None or p["team"] == team):
+                    out.append({**p, "opp": b["teams"][p["team"]], "date": b["date"], "event": b["event"]})
+        return out
+
+    def usage(self, pid, team):
+        """Usage %: share of his team's plays (shots, free-throw trips, turnovers) he used while on
+        the floor, this season with this team. None without shot data or with under 5 games."""
+        num_, den, n = 0.0, 0.0, 0
+        for b in self.by_team.get(team, []):
+            me = next((p for p in b["players"] if p["id"] == str(pid) and not p["dnp"]), None)
+            if not me or "fga" not in me or not me["min"]:
+                continue
+            tm = [p for p in b["players"] if p["team"] == team and not p["dnp"]]
+            t_min = sum(p["min"] for p in tm)
+            t_poss = sum(p.get("fga", 0) + 0.44 * p.get("fta", 0) + p.get("tov", 0) for p in tm)
+            if not t_poss or not t_min:
+                continue
+            num_ += (me["fga"] + 0.44 * me["fta"] + me["tov"]) * (t_min / 5)
+            den += me["min"] * t_poss
+            n += 1
+        return round(100 * num_ / den, 1) if den and n >= 5 else None
+
+    def threes_allowed(self):
+        """Opponents' 3-pointers made per game against each defense, and its rank (1 = fewest)."""
+        tot = {}
+        for b in self.boxes:
+            for p in b["players"]:
+                if not p["dnp"]:
+                    d = b["teams"][p["team"]]
+                    tot[d] = tot.get(d, 0) + p["fg3"]
+        per = {d: v / self.games[d] for d, v in tot.items() if self.games.get(d)}
+        order = sorted(per, key=lambda d: per[d])
+        return {d: {"rank": order.index(d) + 1, "of": len(order), "allowed": round(per[d], 1)} for d in per}
+
+    def pra_ranks(self, group):
+        """PRA allowed per game to this position group by each defense, ranked 1 (fewest) to N."""
+        flds = ("pts", "reb", "ast")
+        per = {d: sum(self.allowed.get((d, group, f), 0) for f in flds) / n for d, n in self.games.items() if n}
+        order = sorted(per, key=lambda d: per[d])
+        return {d: {"rank": order.index(d) + 1, "of": len(order), "allowed": round(per[d], 1)} for d in per}
 
     def role(self, pid, team):
         """(games played, minutes per game) for a player this season with this team."""

@@ -422,6 +422,9 @@ def badges(person, game, teams, venue):
 
 
 OUT_STATUSES = {"Out", "Injured Reserve", "Doubtful", "Suspension"}
+# NBA data the Double Down tab needs beyond the board: box scores, every prop's player id and name,
+# 3PM prices (including the low lines the board leaves off) and injuries (filled in by build("nba"))
+EXTRA = {"nbx": None, "names": {}, "threes": {}, "injuries": {}}
 
 
 def espn_injuries(league):
@@ -508,6 +511,15 @@ def build(league):
         except Exception as e:
             print("NBA box scores unavailable:", e, file=sys.stderr)
     role_cache, split_cache = {}, {}
+    if league == "nba":
+        EXTRA.update(nbx=nbx, injuries=injuries)
+        for p in props:
+            pid = ids.get(p["player"])
+            if not pid:
+                continue
+            EXTRA["names"][str(pid)] = p["player"]
+            if PROPS[league][p["slug"]][0] == "3PM":
+                EXTRA["threes"][str(pid)] = {"line": p["line"], "over": p["over"], "under": p["under"], "event": p["event"]}
 
     board = {}
     skipped = 0
@@ -747,6 +759,12 @@ if __name__ == "__main__":
     except Exception as e:  # extra feature: never block the board
         print("Blue Chips unavailable:", e, file=sys.stderr)
         board["bluechips"] = []
+    import doubledown
+    try:
+        board["doubledown"] = doubledown.build(board["games"], EXTRA)
+    except Exception as e:  # extra feature: never block the board
+        print("Double Down unavailable:", e, file=sys.stderr)
+        board["doubledown"] = []
     import sheet
     os.makedirs(data_dir, exist_ok=True)
     if board["games"]:
@@ -763,8 +781,10 @@ if __name__ == "__main__":
     track.record_parlays(board, data_dir, now)
     track.record_games(board, data_dir, now)
     track.record_bluechips(board, data_dir, now)
+    track.record_doubledown(board, data_dir, now)
     graded = track.grade(data_dir, now)
     graded += track.grade_games(data_dir, now)
+    graded += track.grade_doubledown(data_dir, now)
     rec = track.summarize(data_dir, now)
     t = rec["total"]
     print(f"Tracker: {saved} picks saved, {graded} graded, {rec['pending']} pending; "

@@ -357,6 +357,7 @@ def summarize(data_dir, now):
     rec["parlays"]["weeks"] = {w: pw[w] for w in sorted(pw, reverse=True)[:26]}
     rec["games"] = summarize_games(data_dir, this_week)
     rec["bluechips"] = summarize_bluechips(data_dir, week_of, this_week)
+    rec["doubledown"] = summarize_doubledown(data_dir, week_of, this_week)
     with open(f"{data_dir}/record.json", "w") as f:
         json.dump(rec, f, separators=(",", ":"))
     return rec
@@ -522,3 +523,94 @@ def summarize_bluechips(data_dir, week_of, this_week):
             "parlays": {"n": len(done), "won": sum(p["res"] == "won" for p in done),
                         "profit": round(sum(p["profit"] for p in done), 2),
                         "recent": [p for p in pars if p["res"] != "pending"][-12:][::-1]}}
+
+
+# ---------------- Double Down (two NBA 2-leg parlays a day) ----------------
+def record_doubledown(board, data_dir, now):
+    """Save each Double Down parlay under its first leg's date until that leg starts."""
+    os.makedirs(f"{data_dir}/doubledown", exist_ok=True)
+    for card in board.get("doubledown", []):
+        legs = card.get("legs") or []
+        if len(legs) < 2 or not all(l.get("event") and l.get("pid") for l in legs):
+            continue
+        starts = [_start(l.get("start")) for l in legs]
+        if any(s is None for s in starts) or min(starts) <= now:
+            continue  # under way: keep the version saved before it started
+        day = min(starts).astimezone(ET).date().isoformat()
+        path = f"{data_dir}/doubledown/{day}.json"
+        data = _load(path)
+        data.setdefault("cards", {})
+        old = data["cards"].get(card["id"])
+        if old and old.get("res"):
+            continue
+        data["cards"][card["id"]] = {
+            "id": card["id"], "title": card["title"], "american": card.get("american"), "dec": card.get("dec"),
+            "est": card.get("est"), "res": None,
+            "legs": [{"pid": l["pid"], "n": l["name"], "event": str(l["event"]), "stat": l["stat"], "line": l["line"],
+                      "odds": l["odds"], "est": l.get("est"), "st": l["start"], "r": None, "a": None} for l in legs],
+        }
+        _save(path, {"picks": {}, "cards": data["cards"]})
+
+
+def grade_doubledown(data_dir, now):
+    """Grade Double Down legs from the cached NBA box scores (data/nba_box/<event>.json)."""
+    import doubledown
+    graded = 0
+    for path in sorted(glob.glob(f"{data_dir}/doubledown/*.json"))[-14:]:
+        data, changed = _load(path), False
+        for c in (data.get("cards") or {}).values():
+            if c.get("res"):
+                continue
+            for l in c["legs"]:
+                if l.get("r"):
+                    continue
+                start = _start(l.get("st"))
+                if not start or now - start < GRADE_AFTER:
+                    continue
+                try:
+                    with open(f"{data_dir}/nba_box/{l['event']}.json") as f:
+                        box = json.load(f)
+                except (OSError, ValueError):
+                    box = None
+                r = doubledown.grade_leg(box, l)
+                if r is None and now - start > GIVE_UP_AFTER:
+                    r = "void"
+                if r:
+                    l["r"] = r
+                    changed = True
+            rs = [l.get("r") for l in c["legs"]]
+            if "miss" in rs:
+                c["res"] = "lost"
+            elif all(rs):
+                c["res"] = "won" if "hit" in rs else "void"  # a leg that did not play drops out
+            if c.get("res"):
+                graded += 1
+                changed = True
+        if changed:
+            _save(path, data)
+    return graded
+
+
+def summarize_doubledown(data_dir, week_of, this_week):
+    """Each Double Down parlay as a $10 bet at its saved price (a void leg drops out of the price)."""
+    blank = lambda: {"n": 0, "won": 0, "P": 0.0}
+    tot, wk, by, recent = blank(), blank(), {}, []
+    for path in sorted(glob.glob(f"{data_dir}/doubledown/*.json")):
+        day = os.path.basename(path)[:-5]
+        for c in (_load(path).get("cards") or {}).values():
+            if c.get("res") not in ("won", "lost"):
+                continue
+            won = c["res"] == "won"
+            dec = 1.0
+            for l in c["legs"]:
+                if l.get("r") == "hit":
+                    dec *= _dec(l.get("odds")) or 1
+            pr = round(STAKE * (dec - 1), 2) if won else -STAKE
+            for b in [tot, by.setdefault(c["id"], blank())] + ([wk] if week_of(day) == this_week else []):
+                b["n"] += 1
+                b["won"] += won
+                b["P"] = round(b["P"] + pr, 2)
+            recent.append({"d": day, "id": c["id"], "title": c["title"], "res": c["res"], "profit": pr,
+                           "legs": [{"n": l["n"], "stat": l["stat"], "line": l["line"], "a": l.get("a"), "r": l.get("r")}
+                                    for l in c["legs"]]})
+    return {"total": tot, "week": wk, "by": by, "recent": recent[-10:][::-1]}

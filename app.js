@@ -113,8 +113,8 @@ function dvpLine(p){
 let parlays = [], rec = null;
 const HARDROCK = "https://www.hardrock.bet/", PRIZEPICKS = "https://app.prizepicks.com/";
 function showView(){
-  const v = (location.hash === "#penny-blocks" || location.hash === "#penalty-stocks") ? "penalty" : location.hash === "#daily-sheet" ? "sheet" : location.hash === "#blue-chips" ? "blue" : "board";
-  [["board", "viewBoard", "tabBoard"], ["penalty", "viewPenalty", "tabPenalty"], ["blue", "viewBlue", "tabBlue"], ["sheet", "viewSheet", "tabSheet"]].forEach(([k, view, tab]) => {
+  const v = (location.hash === "#penny-blocks" || location.hash === "#penalty-stocks") ? "penalty" : location.hash === "#daily-sheet" ? "sheet" : location.hash === "#blue-chips" ? "blue" : location.hash === "#double-down" ? "dd" : "board";
+  [["board", "viewBoard", "tabBoard"], ["penalty", "viewPenalty", "tabPenalty"], ["blue", "viewBlue", "tabBlue"], ["dd", "viewDD", "tabDD"], ["sheet", "viewSheet", "tabSheet"]].forEach(([k, view, tab]) => {
     $(view).hidden = v !== k; $(view).style.display = v === k ? "grid" : "none";
     $(tab).setAttribute("aria-current", v === k ? "page" : "false");
   });
@@ -172,6 +172,44 @@ let blueChips = [];
 function blueText(c){
   return `Prop Exchange Blue Chips: ${c.league} ${c.stat} (${c.legs.length} legs${c.american ? ", " + c.american : ""})\n` +
     c.legs.map(l => `${l.name} over ${l.line} ${c.stat} (last game ${f1(l.last.v)})`).join("\n");
+}
+let ddCards = [];
+function ddText(c){
+  return `Prop Exchange Double Down: ${c.title} (${c.american || ""}${c.est ? " est." : ""})\n` +
+    c.legs.map(l => l.stat === "3PM" ? `${l.name} 1+ three-pointer made` : `${l.name} over ${l.line} Pts+Reb+Ast (alt line)`).join("\n");
+}
+function renderDD(){
+  const el = $("ddgrid"); if (!el) return;
+  const d = rec?.doubledown, T = d?.total, W = d?.week;
+  const pc = (h, n) => n ? Math.round(100 * h / n) + "%" : "—";
+  const tag = id => id === "DD-PRA" ? "PRA" : "1+ three";
+  $("ddrecord").innerHTML = T && T.n
+    ? `<span>This week <b>${W?.won ?? 0} of ${W?.n ?? 0}</b> hit${W?.n ? ` · ${money(W.P)}` : ""}</span><span>All-time <b>${T.won} of ${T.n}</b> (${pc(T.won, T.n)}) · ${money(T.P)} betting $10 on each</span>${Object.entries(d.by || {}).map(([k, v]) => `<span>${tag(k)}: ${v.won}/${v.n} · ${money(v.P)}</span>`).join("")}<span class="precent">${(d.recent || []).slice(0, 8).map(p => `<span class="${p.res === "won" ? "w" : "l"}" title="${esc(p.d)}: ${p.legs.map(l => `${esc(l.n)} ${l.stat === "3PM" ? "3PM" : "PRA"} ${l.a ?? "—"}`).join(", ")}">${tag(p.id)} ${p.res === "won" ? "✓" : "✗"}</span>`).join("")}</span>`
+    : `<span>No Double Down parlays graded yet. Each one is saved before its first game and graded the next day.</span>`;
+  if (league === "NFL") { el.innerHTML = `<div class="empty"><b>NBA only</b>Double Down uses NBA box scores. Switch to ALL or NBA.</div>`; return; }
+  if (!ddCards.length) { el.innerHTML = `<div class="empty"><b>No Double Down parlays right now</b>They build once Vegas posts NBA props.</div>`; return; }
+  el.innerHTML = ddCards.map((c, i) => {
+    const head = `<header><h3><small>NBA · 2-leg parlay · ${c.qualifiers} qualifier${c.qualifiers === 1 ? "" : "s"} today</small>${esc(c.title)}</h3>${c.american ? `<div class="pay"><b>${esc(c.american)}${c.est ? " est." : ""}</b><small>$10 pays $${(10 * c.dec).toFixed(0)}</small></div>` : ""}</header>`;
+    if ((c.legs || []).length < 2) return `<article class="pcard">${head}<p class="pnote" style="padding:12px 14px">${c.legs && c.legs.length ? "Only one player" : "No player"} fits every rule today, so no parlay. ${esc(c.rule)}</p></article>`;
+    const legs = c.legs.map(l => {
+      const what = l.stat === "3PM" ? "1+ three" : `Over ${l.line} PRA (alt${l.mainLine ? `; main line ${l.mainLine}` : ""})`;
+      const why = l.stat === "3PM"
+        ? `Team 3PM leader (${l.avg3}/game) · ${esc(l.opp)} allow ${l.oppRank.allowed} threes/game, ${ord(l.oppRank.rank)} of ${l.oppRank.of}`
+        : `Top usage ${l.usage}% · ${esc(l.opp)} allow ${l.oppRank.allowed} PRA/game to ${esc(l.pos)}, ${ord(l.oppRank.rank)} of ${l.oppRank.of}`;
+      const low = Math.min(l.season.hit / l.season.n, l.match.hit / l.match.n);
+      return `<li><span class="ln">${esc(l.name)}<span>${esc(l.team || "")}</span></span>
+        <span class="lg">${what} · ${esc(l.game)} · ${esc(when(l.start))}<br>${why}<br>Season <b>${l.season.hit}/${l.season.n}</b> (${pc(l.season.hit, l.season.n)}) · vs ${l.stat === "3PM" ? "bottom-10" : "bottom-5"} defenses <b>${l.match.hit}/${l.match.n}</b> (${pc(l.match.hit, l.match.n)}) · book implies ${l.implied}%</span>
+        <span class="lp"><b>${Math.round(100 * low)}%</b><small>${esc(l.odds || "")}${l.est ? " est." : ""}</small></span></li>`;
+    }).join("");
+    return `<article class="pcard">${head}<ul class="legs">${legs}</ul>
+      <div class="pmath"><span>Season hit rates combined <b>${c.chance}%</b></span>${c.est ? `<span>est. = price estimated from the main line (we don't get alt-line prices); check your book</span>` : ""}</div>
+      <div class="pbtns">
+        <a class="hr" href="${HARDROCK}" target="_blank" rel="noopener">Hard Rock</a>
+        <a class="pp" href="${PRIZEPICKS}" target="_blank" rel="noopener">PrizePicks</a>
+        <button type="button" data-ddcopy="${i}">Copy picks</button>
+      </div></article>`;
+  }).join("");
+  el.querySelectorAll("[data-ddcopy]").forEach(b => b.addEventListener("click", () => copyPicks(b, ddText(ddCards[Number(b.dataset.ddcopy)]))));
 }
 function renderBlue(){
   const el = $("bgrid"); if (!el) return;
@@ -279,7 +317,7 @@ function oddsTxt(o){ return o ? `${o.line} ${o.odds}` : "—"; }
 
 function render(){
   document.querySelectorAll("[data-lg]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lg === league)));
-  renderPenalty(); renderBlue(); renderSheet();
+  renderPenalty(); renderBlue(); renderDD(); renderSheet();
   const list = games.filter(g => league === "ALL" || g.league === league).sort((a,b) => (a.start||"").localeCompare(b.start||""));
 
   // stat options
@@ -468,7 +506,7 @@ function renderRecord(r){
   </div><p class="rnote">Calls are saved just before each game starts and graded against ESPN's final stats. Each week runs Monday to Sunday by the game's Eastern date and starts fresh; past weeks stay in the table and in the all-time totals. Pushes and players who did not play are not counted. Over and Under counts are green and red calls; yellow leans are counted separately. <b>Dollar amounts</b> are the profit or loss from betting $10 on every call at the best price when it was saved (a win pays the odds, a loss costs $10). At standard −110 odds you need to win 52.4% just to break even. Red anytime-TD calls are left out: there is no "no TD" bet on the board. ★ = strong call. ${r.pending ? `${r.pending} calls still waiting on their games.` : ""}</p>${old}`;
 }
 fetch("data/record.json?t=" + Date.now(), {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(r => {
-  if (r) { rec = r; renderRecord(r); renderPenalty(); renderBlue(); } else document.querySelector("#record .rstat").textContent = "Results will appear after the first games are graded.";
+  if (r) { rec = r; renderRecord(r); renderPenalty(); renderBlue(); renderDD(); } else document.querySelector("#record .rstat").textContent = "Results will appear after the first games are graded.";
 }).catch(() => { document.querySelector("#record .rstat").textContent = "Results could not be loaded."; });
 
 showView();
@@ -481,6 +519,7 @@ showView();
     games = b.games || [];
     parlays = b.parlays || [];
     blueChips = b.bluechips || [];
+    ddCards = b.doubledown || [];
     render();
   } catch (e) {
     $("status").innerHTML = `<span class="d">The board data could not be loaded. Refresh the page to try again.</span>`;
