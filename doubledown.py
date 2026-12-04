@@ -16,6 +16,8 @@ PRA parlay ("top usage vs a bad defense")
      defenses (3+ games) must both beat the sportsbook's implied chance of 1+ three.
   The two biggest edges make the parlay.
 
+Either rule skips a leg priced shorter than -1000: it pays almost nothing.
+
 Prices: 1+ three uses the real over-0.5 price when the books post it; otherwise, and for every alt
 PRA line (we only scrape main lines), the price is an estimate from the player's main line (normal
 curve for PRA, Poisson for threes) plus a typical 4.5% bookmaker cut. Estimates are marked "est."
@@ -29,6 +31,7 @@ MIN_GAMES, MIN_MPG = 8, 20
 HIT = 0.90          # PRA: season and matchup hit rates must both be at least this
 MATCH_MIN = 3       # games vs the bad defenses needed to judge the matchup hit rate
 CUT = 1.045         # typical bookmaker overround for an estimated price
+MAX_FAV = 1000      # skip legs priced shorter than -1000 (they pay almost nothing)
 POS = {"G": "guards", "F": "forwards", "C": "centers"}
 
 
@@ -98,6 +101,11 @@ def _lambda_for(line, q):
         else:
             hi = mid
     return (lo + hi) / 2
+
+
+def _too_short(dec):
+    """True when a leg's price is shorter than -MAX_FAV."""
+    return not dec or dec < 1 + 100 / MAX_FAV
 
 
 def build(games, extra):
@@ -179,7 +187,8 @@ def build(games, extra):
                                 am, dec, imp = _est_price(p_alt)
                                 sh, sn = _rate(vals, line)
                                 mh, mn = _rate(mvals, line)
-                                pra_legs.append({**base, "pid": pid, "name": names[pid],
+                                if not _too_short(dec):
+                                  pra_legs.append({**base, "pid": pid, "name": names[pid],
                                                  "team": (a if team == str(g["espnAway"]) else h).get("name"),
                                                  "stat": "Pts+Reb+Ast", "line": line, "usage": usg,
                                                  "pos": POS.get(pos, pos), "oppRank": r,
@@ -209,7 +218,7 @@ def build(games, extra):
                             lam = _lambda_for(main["line"], q) if main and q else avg3
                             odds, dec, imp = _est_price(1 - math.exp(-lam))
                             est = True
-                        if imp and sh / sn > imp and mh / mn > imp:
+                        if imp and sh / sn > imp and mh / mn > imp and not _too_short(dec):
                             three_legs.append({**base, "pid": pid, "name": names[pid],
                                                "team": (a if team == str(g["espnAway"]) else h).get("name"),
                                                "stat": "3PM", "line": 0.5, "avg3": round(avg3, 1), "oppRank": r,
