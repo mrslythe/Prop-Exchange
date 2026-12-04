@@ -16,7 +16,8 @@ PRA parlay ("top usage vs a bad defense")
      defenses (3+ games) must both beat the sportsbook's implied chance of 1+ three.
   The two biggest edges make the parlay.
 
-Either rule skips a leg priced shorter than -1000: it pays almost nothing.
+No price cap: these legs are near-locks and are usually priced -1000 or shorter, so the parlays pay
+very little. Set MAX_FAV to skip legs shorter than a given price.
 
 Prices: 1+ three uses the real over-0.5 price when the books post it; otherwise, and for every alt
 PRA line (we only scrape main lines), the price is an estimate from the player's main line (normal
@@ -31,7 +32,7 @@ MIN_GAMES, MIN_MPG = 8, 20
 HIT = 0.90          # PRA: season and matchup hit rates must both be at least this
 MATCH_MIN = 3       # games vs the bad defenses needed to judge the matchup hit rate
 CUT = 1.045         # typical bookmaker overround for an estimated price
-MAX_FAV = 1000      # skip legs priced shorter than -1000 (they pay almost nothing)
+MAX_FAV = None      # no price cap (the user removed the -1000 cap Dec 4 2026); a number N skips legs shorter than -N
 POS = {"G": "guards", "F": "forwards", "C": "centers"}
 
 
@@ -104,8 +105,10 @@ def _lambda_for(line, q):
 
 
 def _too_short(dec):
-    """True when a leg's price is shorter than -MAX_FAV."""
-    return not dec or dec < 1 + 100 / MAX_FAV
+    """True when there is no price, or a cap is set and the leg is shorter than -MAX_FAV."""
+    if not dec:
+        return True
+    return MAX_FAV is not None and dec < 1 + 100 / MAX_FAV
 
 
 def build(games, extra):
